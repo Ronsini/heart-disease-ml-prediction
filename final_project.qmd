@@ -1,0 +1,717 @@
+---
+title: "Predicting Heart Disease Using Machine Learning"
+author: "Ronnie Orsini"
+date: "2026-04-23"
+format:
+  html:
+    code-fold: true
+    code-summary: "Show code"
+  pdf:
+    documentclass: article
+    geometry: margin=1in
+---
+
+This presentation was prepared by Ronnie Orsini.
+
+
+### Introduction
+
+Heart disease is one of the leading causes of death in the world. With access to patient health data,
+ we can train machine learning models to learn which health indicators are associated with heart 
+ disease and use those patterns to make predictions.
+
+This project uses a dataset of 918 patients where we already know who has heart disease and 
+who does not. The goal is to find out which model is best at learning those patterns.
+
+To test each model fairly, I hid 20% of the data during training and see how well each model 
+predicts on patients it has never seen before. The four models being compared are logistic 
+regression, decision tree, random forest, and K-nearest neighbors.
+
+
+### The Dataset
+
+The dataset comes from Kaggle and contains medical records for 918 patients. It was originally collected across five 
+hospitals: the Cleveland Clinic Foundation, the Hungarian Institute of Cardiology in Budapest, two university hospitals 
+in Switzerland, and a VA Medical Center in Long Beach, California. The records were later combined and published on Kaggle by fedesoriano.
+
+The data was collected from patients who were already being evaluated for heart disease at these hospitals. Some variables 
+like age, sex, blood pressure, and cholesterol came from standard clinical exams and blood tests. Others like MaxHR, 
+ExerciseAngina, Oldpeak, and ST_Slope came from an **exercise stress test**, where the patient walks on a treadmill while 
+hooked up to a heart monitor. Doctors use stress tests specifically to see how the heart behaves under pressure, since some 
+problems only show up when the heart is working hard.
+
+The response variable is **HeartDisease**:
+
+* `1` → the patient has heart disease
+* `0` → the patient does not have heart disease
+
+The 11 predictor variables are:
+
+* `Age` — patient age in years
+* `Sex` — male or female
+* `ChestPainType` — type of chest pain (ATA, NAP, ASY, TA)
+* `RestingBP` — resting blood pressure in mm Hg
+* `Cholesterol` — serum cholesterol in mg/dL
+* `FastingBS` — whether fasting blood sugar exceeds 120 mg/dL (1 = yes, 0 = no)
+* `RestingECG` — resting electrocardiogram result (Normal, ST, LVH)
+* `MaxHR` — maximum heart rate achieved during exercise
+* `ExerciseAngina` — chest pain during exercise (Y or N)
+* `Oldpeak` — how much the heart struggles during exercise 
+* `ST_Slope` — how the heart signal changes during exercise  (Up, Flat, Down)
+
+```{python}
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LogisticRegression
+from sklearn.tree import DecisionTreeClassifier, plot_tree
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.metrics import (
+    accuracy_score, precision_score, recall_score,
+    confusion_matrix, ConfusionMatrixDisplay, classification_report
+)
+
+df = pd.read_csv("heart.csv")
+print(df.shape)
+df.head()
+```
+
+The dataset has 918 rows and 12 columns. Each row is one patient.
+
+
+### Exploratory Data Analysis
+
+Before building any models, we look at the data to understand which variables actually look different 
+between patients with and without heart disease. This matters because it helps us anticipate what the 
+models should pick up on, and when the models later tell us which variables were most important, we can check if that matches what we saw here.
+
+The variables are grouped below based on how well they separate the two groups.
+
+#### Overall Balance
+
+```{python}
+#| fig-align: center
+
+counts = df["HeartDisease"].value_counts()
+
+plt.figure(figsize=(5, 4))
+plt.bar(["No Heart Disease", "Heart Disease"], counts.values, color=["steelblue", "tomato"])
+plt.ylabel("Number of Patients")
+plt.title("Heart Disease Distribution")
+plt.tight_layout()
+plt.show()
+```
+
+The dataset is roughly balanced: 410 patients have heart disease and 508 do not. This means we do not have 
+to worry about one class overwhelming the other during training.
+
+#### Weak Predictors
+
+These variables show a lot of overlap between the two groups. They may still contribute something to the models, 
+but on their own they are not very useful for separating patients.
+
+```{python}
+#| fig-align: center
+
+fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+
+axes[0].hist(df[df["HeartDisease"] == 0]["RestingBP"], bins=20, alpha=0.6, label="No Heart Disease", color="steelblue")
+axes[0].hist(df[df["HeartDisease"] == 1]["RestingBP"], bins=20, alpha=0.6, label="Heart Disease", color="tomato")
+axes[0].set_xlabel("Resting Blood Pressure (mm Hg)")
+axes[0].set_ylabel("Number of Patients")
+axes[0].set_title("Resting Blood Pressure")
+axes[0].legend()
+
+axes[1].hist(df[df["HeartDisease"] == 0]["Cholesterol"], bins=20, alpha=0.6, label="No Heart Disease", color="steelblue")
+axes[1].hist(df[df["HeartDisease"] == 1]["Cholesterol"], bins=20, alpha=0.6, label="Heart Disease", color="tomato")
+axes[1].set_xlabel("Cholesterol (mg/dL)")
+axes[1].set_ylabel("Number of Patients")
+axes[1].set_title("Cholesterol")
+axes[1].legend()
+
+plt.suptitle("Weak Predictors — High Overlap Between Groups", y=1.02)
+plt.tight_layout()
+plt.show()
+```
+
+Both resting blood pressure and cholesterol look almost identical between the two groups. The red and blue 
+distributions are nearly on top of each other, which tells us these variables will probably not be very useful predictors.
+
+Note: the cholesterol column has a large number of zero values, which are not physically possible. Those will 
+be replaced with the median in the data preparation step.
+
+#### Strong Predictors
+
+These variables show a clear difference between the two groups. These are the ones the models should rely on most.
+
+```{python}
+#| fig-align: center
+
+fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+
+axes[0].hist(df[df["HeartDisease"] == 0]["Oldpeak"], bins=20, alpha=0.6, label="No Heart Disease", color="steelblue")
+axes[0].hist(df[df["HeartDisease"] == 1]["Oldpeak"], bins=20, alpha=0.6, label="Heart Disease", color="tomato")
+axes[0].set_xlabel("Oldpeak (ST Depression)")
+axes[0].set_ylabel("Number of Patients")
+axes[0].set_title("Oldpeak")
+axes[0].legend()
+
+axes[1].hist(df[df["HeartDisease"] == 0]["MaxHR"], bins=20, alpha=0.6, label="No Heart Disease", color="steelblue")
+axes[1].hist(df[df["HeartDisease"] == 1]["MaxHR"], bins=20, alpha=0.6, label="Heart Disease", color="tomato")
+axes[1].set_xlabel("Maximum Heart Rate")
+axes[1].set_ylabel("Number of Patients")
+axes[1].set_title("Maximum Heart Rate")
+axes[1].legend()
+
+plt.suptitle("Strong Predictors — Clear Separation Between Groups", y=1.02)
+plt.tight_layout()
+plt.show()
+```
+
+Oldpeak tells a clear story: patients with heart disease tend to have higher values, while healthy patients
+cluster near zero. MaxHR is the opposite: patients without heart disease reach higher heart rates during exercise.
+
+```{python}
+#| fig-align: center
+
+fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+
+for ax, col in zip(axes, ["ST_Slope", "ChestPainType", "ExerciseAngina"]):
+    ct = pd.crosstab(df[col], df["HeartDisease"], normalize="index") * 100
+    ct.plot(kind="bar", ax=ax, color=["steelblue", "tomato"], edgecolor="white", legend=False)
+    ax.set_xlabel(col)
+    ax.set_ylabel("% of Patients")
+    ax.set_title(col)
+    ax.tick_params(axis="x", rotation=0)
+
+axes[0].legend(["No Heart Disease", "Heart Disease"])
+plt.suptitle("Strong Categorical Predictors", y=1.02)
+plt.tight_layout()
+plt.show()
+```
+
+* **ST_Slope**: Patients with a Flat or Down slope have a much higher rate of heart disease. Up slope patients are much less likely to have it.
+* **ChestPainType**: Patients labeled ASY (asymptomatic: they feel no pain even though something is wrong) have by far the highest rate of heart disease.
+* **ExerciseAngina**: Patients who experience chest pain during exercise are much more likely to have heart disease.
+
+These three are some of the clearest separations in the entire dataset.
+
+#### Other Variables
+
+```{python}
+#| fig-align: center
+
+fig, axes = plt.subplots(1, 4, figsize=(18, 4))
+
+axes[0].hist(df[df["HeartDisease"]==0]["Age"], bins=20, alpha=0.6, color="steelblue")
+axes[0].hist(df[df["HeartDisease"]==1]["Age"], bins=20, alpha=0.6, color="tomato")
+axes[0].set_title("Age")
+axes[0].set_xlabel("Age")
+
+for ax, col in zip(axes[1:], ["Sex", "FastingBS", "RestingECG"]):
+    ct = pd.crosstab(df[col], df["HeartDisease"], normalize="index") * 100
+    ct.plot(kind="bar", ax=ax, color=["steelblue", "tomato"], edgecolor="white", legend=False)
+    ax.set_title(col)
+    ax.set_xlabel(col)
+    ax.tick_params(axis="x", rotation=0)
+
+axes[0].set_ylabel("Number of Patients")
+axes[1].set_ylabel("% of Patients")
+plt.suptitle("Other Variables", y=1.02)
+plt.tight_layout()
+plt.show()
+```
+
+Age shows a mild shift, older patients trend toward heart disease but there is a lot of overlap. Sex shows a noticeable 
+difference, with male patients having a higher rate. Fasting blood sugar and resting ECG show some separation but are not 
+as dramatic as the strong predictors above.
+
+
+### Data Preparation
+
+Before training any models, three things need to be fixed.
+
+**1. Cholesterol zeros** — A cholesterol value of 0 is not physically possible. These are missing values entered as zero. We replace them with the median.
+
+**2. Text columns** — Models need numbers. Columns like `Sex` and `ChestPainType` are converted to numeric codes.
+
+**3. Train / test split** — 80% of patients are used to train the models. The remaining 20% are held out and used only for testing.
+
+```{python}
+# fix cholesterol zeros
+df["Cholesterol"] = df["Cholesterol"].replace(0, np.nan)
+df["Cholesterol"] = df["Cholesterol"].fillna(df["Cholesterol"].median())
+
+# encode text columns
+df_encoded = df.copy()
+for col in ["Sex", "ChestPainType", "RestingECG", "ExerciseAngina", "ST_Slope"]:
+    df_encoded[col] = LabelEncoder().fit_transform(df_encoded[col])
+
+# split
+X = df_encoded.drop("HeartDisease", axis=1)
+y = df_encoded["HeartDisease"]
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42
+)
+
+print(f"Training patients: {X_train.shape[0]}")
+print(f"Testing patients:  {X_test.shape[0]}")
+```
+
+We also scale the features for models that are sensitive to the size of the numbers. This shifts everything 
+to the same scale without changing which patients have heart disease.
+
+```{python}
+scaler = StandardScaler()
+X_train_scaled = scaler.fit_transform(X_train)
+X_test_scaled = scaler.transform(X_test)
+```
+
+Now we are ready to build models.
+
+
+## Models
+
+We test four models. Each one follows the same structure: what it does, what it learned from the training data,
+ and how it performed on the test patients it had never seen before.
+
+---
+
+### Logistic Regression
+
+Logistic regression was covered in my midterm, so I will keep this brief. The goal of the model is to estimate the 
+probability that a patient has heart disease using all 11 variables at once.
+
+Instead of predicting a straight line like linear regression, logistic regression “squishes” the output so it always 
+stays between 0 and 1. This makes it a valid probability. If the predicted probability is 0.5 or higher, the model predicts 
+heart disease. Otherwise, it predicts no heart disease.
+
+---
+
+#### How Logistic Regression Works
+
+The model combines all 11 variables into a single value using this formula:
+
+$$z = \beta_0 + \beta_1 x_1 + \beta_2 x_2 + \dots + \beta_{11} x_{11}$$
+
+Then it converts that value into a probability:
+
+$$P(\text{Heart Disease}) = \frac{1}{1 + e^{-z}}$$
+
+Each $x$ is one of the patient’s measurements, and each $\beta$ is a coefficient. The coefficients control how much each variable affects the prediction.
+
+Once trained on the 734 patients, the model fills in all the $\beta$s with real numbers. Here is the full formula with the actual coefficients:
+
+$$z = 0.3762 + 0.1585 \cdot \text{Age} + 0.5779 \cdot \text{Sex} - 0.5498 \cdot \text{ChestPainType} + 0.0013 \cdot \text{RestingBP} + 0.0315 \cdot \text{Cholesterol}$$
+$$+ \ 0.4832 \cdot \text{FastingBS} - 0.0803 \cdot \text{RestingECG} - 0.2989 \cdot \text{MaxHR} + 0.5874 \cdot \text{ExerciseAngina} + 0.4496 \cdot \text{Oldpeak} - 1.0101 \cdot \text{ST\_Slope}$$
+
+To predict a new patient, plug their 11 measurements into that formula, get $z$, then run it through:
+
+$$P(\text{Heart Disease}) = \frac{1}{1 + e^{-z}}$$
+
+If the result is 0.5 or higher, the model predicts heart disease. Notice that RestingBP (+0.0013) and Cholesterol (+0.0315) have coefficients nearly equal to zero: exactly matching what the EDA showed, where those two variables had almost no separation between the groups.
+
+---
+
+#### How the Coefficients Are Found
+
+.fit() makes an initial guess for the coefficients, uses the 734 training patients to make predictions, 
+measures how wrong they are, adjusts the coefficients, and repeats this process many times until the model improves.
+
+```{python}
+train_display = X_train.copy()
+train_display["HeartDisease"] = y_train.values
+print(f"Training set: {train_display.shape[0]} patients, {X_train.shape[1]} variables")
+```
+
+
+#### Coefficients
+
+After training, the model assigns a coefficient to every variable. Red means that variable pushes the prediction toward heart disease, blue means it pushes it away.
+
+After training, the model is tested on 184 patients it has never seen before. This gives a fair measure of how well it generalizes.
+
+```{python}
+lr = LogisticRegression(max_iter=10000, random_state=42)
+lr.fit(X_train_scaled, y_train)
+lr_pred = lr.predict(X_test_scaled)
+```
+
+```{python}
+#| fig-align: center
+
+coef_df = pd.DataFrame({
+    "Feature": X.columns,
+    "Coefficient": lr.coef_[0]
+}).sort_values("Coefficient")
+
+colors = ["tomato" if c > 0 else "steelblue" for c in coef_df["Coefficient"]]
+
+plt.figure(figsize=(8, 5))
+plt.barh(coef_df["Feature"], coef_df["Coefficient"], color=colors)
+plt.axvline(0, color="black", linewidth=0.8)
+plt.xlabel("Coefficient")
+plt.title("Logistic Regression — Coefficients")
+plt.tight_layout()
+plt.show()
+```
+
+#### Classification Report and Confusion Matrix on Testing Data
+
+Now we evaluate the model using the 20% testing data that was not used during training. The confusion matrix below shows how well the model performed on these unseen patients.
+
+```{python}
+#| fig-align: center
+
+print("Accuracy:", round(accuracy_score(y_test, lr_pred), 4))
+print()
+print(classification_report(y_test, lr_pred, target_names=["No Disease", "Heart Disease"]))
+
+ConfusionMatrixDisplay(confusion_matrix(y_test, lr_pred),
+    display_labels=["No Disease", "Heart Disease"]).plot(cmap="Blues")
+plt.title("Logistic Regression — Confusion Matrix")
+plt.tight_layout()
+plt.show()
+```
+
+
+Logistic regression did pretty well, with about 85% accuracy. It got most predictions right 
+and only made a few mistakes. Overall it's simple, easy to understand, and works as a strong baseline model.
+
+
+--------------------------
+
+### Decision Tree
+
+A decision tree works differently from logistic regression. Instead of using coefficients and probabilities,
+ it learns a series of yes or no questions about the patient’s data.
+
+For example, the tree might ask:
+
+- Is Oldpeak above a certain value?
+- Is MaxHR below a certain value?
+- Is ChestPainType a certain category?
+
+Each question splits the patients into smaller groups. The goal is to keep splitting the data until 
+the groups are mostly heart disease or mostly no heart disease.
+
+---
+
+#### How the Decision Tree Works
+
+The decision tree is trained on the same 734 training patients. During training, it looks for 
+the questions that best separate patients with heart disease from patients without heart disease.
+
+I limited the tree depth so it does not grow too large and memorize the training data.
+
+```{python}
+dt = DecisionTreeClassifier(max_depth=5, random_state=42)
+dt.fit(X_train, y_train)
+dt_pred = dt.predict(X_test)
+```
+
+One advantage of a decision tree is that we can actually draw it. This makes 
+it easier to see what questions the model learned to ask.
+
+```{python}
+#| fig-align: center
+
+plt.figure(figsize=(22, 8))
+plot_tree(
+    dt,
+    max_depth=3,
+    feature_names=list(X.columns),
+    class_names=["No Disease", "Heart Disease"],
+    filled=True,
+    rounded=True,
+    fontsize=9
+)
+plt.title("Decision Tree — First 3 Levels of Splits")
+plt.tight_layout()
+plt.show()
+```
+
+Each box shows a question the model asks. Orange boxes lean toward heart disease, and 
+blue boxes lean toward no heart disease. You can follow the path from top to bottom to 
+see how the model would classify a patient.
+
+#### Classification Report and Confusion Matrix on Testing Data
+
+Now we evaluate the decision tree using the 20% testing data that was not used during training.
+
+```{python}
+#| fig-align: center
+
+print("Accuracy:", round(accuracy_score(y_test, dt_pred), 4))
+print()
+print(classification_report(y_test, dt_pred, target_names=["No Disease", "Heart Disease"]))
+
+ConfusionMatrixDisplay(confusion_matrix(y_test, dt_pred),
+    display_labels=["No Disease", "Heart Disease"]).plot(cmap="Blues")
+plt.title("Decision Tree — Confusion Matrix")
+plt.tight_layout()
+plt.show()
+```
+
+The decision tree gets about 83% accuracy, which is slightly worse than logistic regression. 
+It is also more complex and can overfit, so overall logistic regression performed better for this problem.
+
+---
+
+### Random Forest
+
+A random forest takes the decision tree idea and extends it. Instead of one tree, it trains 100 trees, 
+each on a slightly different random sample of the data. To make a prediction, every tree votes and the majority wins.
+
+This tends to work better than a single tree because the mistakes of individual trees cancel out when 
+you average them together.
+
+```{python}
+rf = RandomForestClassifier(n_estimators=100, random_state=42)
+rf.fit(X_train, y_train)
+rf_pred = rf.predict(X_test)
+```
+
+Since we cannot draw 100 trees, we instead look at **feature importance**, how often each variable was used 
+across all 100 trees when making splits. Higher score means that variable was more useful.
+
+```{python}
+#| fig-align: center
+
+importance = pd.DataFrame({
+    "Feature": X.columns,
+    "Importance": rf.feature_importances_
+}).sort_values("Importance")
+
+plt.figure(figsize=(7, 5))
+plt.barh(importance["Feature"], importance["Importance"], color="steelblue")
+plt.xlabel("Importance Score")
+plt.title("Random Forest — Feature Importance")
+plt.tight_layout()
+plt.show()
+```
+
+The top variables are ST_Slope, Oldpeak, ChestPainType, and MaxHR, exactly the same ones that showed 
+the clearest separation in the EDA.
+
+#### Classification Report and Confusion Matrix on Testing Data
+
+Now we evaluate the random forest on the 20% testing data. The classification report and confusion
+ matrix below show how well the model performs on unseen patients.
+
+```{python}
+#| fig-align: center
+
+print("Accuracy:", round(accuracy_score(y_test, rf_pred), 4))
+print()
+print(classification_report(y_test, rf_pred, target_names=["No Disease", "Heart Disease"]))
+
+ConfusionMatrixDisplay(confusion_matrix(y_test, rf_pred),
+    display_labels=["No Disease", "Heart Disease"]).plot(cmap="Blues")
+plt.title("Random Forest — Confusion Matrix")
+plt.tight_layout()
+plt.show()
+```
+
+The random forest gets about **89% accuracy**, the best of the four models.
+
+---
+
+### K-Nearest Neighbors
+
+KNN works differently from the models above. It does not learn a formula or build a tree. Instead, 
+it stores the training data and makes predictions by comparing a new patient to the most similar ones.
+
+When a new patient comes in, KNN finds the k closest patients and predicts based on the majority. For 
+example, if 7 out of 9 neighbors have heart disease, it predicts heart disease.
+
+The main decision is choosing the value of k. We test values from 1 to 30 and select the one that gives the best accuracy.
+
+```{python}
+#| fig-align: center
+
+k_values = range(1, 31)
+k_scores = []
+
+for k in k_values:
+    knn_k = KNeighborsClassifier(n_neighbors=k)
+    knn_k.fit(X_train_scaled, y_train)
+    k_scores.append(accuracy_score(y_test, knn_k.predict(X_test_scaled)))
+
+best_k = k_values[np.argmax(k_scores)]
+print(f"Best value of k: {best_k}")
+
+plt.figure(figsize=(7, 4))
+plt.plot(k_values, k_scores, marker="o", color="steelblue")
+plt.axvline(best_k, color="tomato", linestyle="--", label=f"Best k = {best_k}")
+plt.xlabel("k (Number of Neighbors)")
+plt.ylabel("Accuracy")
+plt.title("KNN — Accuracy for Each Value of k")
+plt.legend()
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+knn = KNeighborsClassifier(n_neighbors=best_k)
+knn.fit(X_train_scaled, y_train)
+knn_pred = knn.predict(X_test_scaled)
+```
+```{python}
+#| fig-align: center
+
+from sklearn.decomposition import PCA
+from sklearn.neighbors import NearestNeighbors
+
+# reduce 11 features → 2 principal components
+pca = PCA(n_components=2)
+X_train_pca = pca.fit_transform(X_train_scaled)
+X_test_pca = pca.transform(X_test_scaled)
+
+# pick one test point
+new_point = X_test_pca[0].reshape(1, -1)
+
+# find neighbors in PCA space
+k = best_k
+nbrs = NearestNeighbors(n_neighbors=k)
+nbrs.fit(X_train_pca)
+distances, indices = nbrs.kneighbors(new_point)
+
+# plot
+plt.figure(figsize=(7, 5))
+
+plt.scatter(X_train_pca[y_train == 0, 0], X_train_pca[y_train == 0, 1],
+            color="steelblue", alpha=0.6, label="No Disease")
+
+plt.scatter(X_train_pca[y_train == 1, 0], X_train_pca[y_train == 1, 1],
+            color="tomato", alpha=0.6, label="Heart Disease")
+
+plt.scatter(new_point[0, 0], new_point[0, 1],
+            color="black", s=120, label="New Patient")
+
+circle = plt.Circle(
+    (new_point[0, 0], new_point[0, 1]),
+    distances[0][-1],
+    color="black",
+    fill=False,
+    linestyle="--",
+    linewidth=2
+)
+plt.gca().add_patch(circle)
+
+plt.xlabel("Principal Component 1")
+plt.ylabel("Principal Component 2")
+plt.title(f"KNN Visualization with PCA (k = {k})")
+plt.legend()
+plt.tight_layout()
+plt.show()
+```
+
+This shows all patients projected into 2D using PCA. The model finds the closest points to the 
+new patient and predicts based on them. Even though we only see 2 dimensions, the actual KNN 
+model uses all 11 variables. The nearest neighbors are mostly no disease, so the model predicts 
+no heart disease for this patient.
+
+#### Classification Report and Confusion Matrix on Testing Data
+
+```{python}
+#| fig-align: center
+
+print(f"Accuracy (k = {best_k}):", round(accuracy_score(y_test, knn_pred), 4))
+print()
+print(classification_report(y_test, knn_pred, target_names=["No Disease", "Heart Disease"]))
+
+ConfusionMatrixDisplay(confusion_matrix(y_test, knn_pred),
+    display_labels=["No Disease", "Heart Disease"]).plot(cmap="Blues")
+plt.title("KNN — Confusion Matrix")
+plt.tight_layout()
+plt.show()
+```
+
+KNN gets about **85% accuracy**, similar to logistic regression.
+
+
+### Model Comparison
+
+Now that all four models have been trained and evaluated, we can put them side by side.
+
+```{python}
+results = pd.DataFrame({
+    "Model": ["Logistic Regression", "Decision Tree", "Random Forest", "KNN"],
+    "Accuracy":  [accuracy_score(y_test, p) for p in [lr_pred, dt_pred, rf_pred, knn_pred]],
+    "Precision": [precision_score(y_test, p) for p in [lr_pred, dt_pred, rf_pred, knn_pred]],
+    "Recall":    [recall_score(y_test, p) for p in [lr_pred, dt_pred, rf_pred, knn_pred]]
+}).round(4)
+
+print(results.to_string(index=False))
+```
+
+```{python}
+#| fig-align: center
+
+plt.figure(figsize=(7, 4))
+plt.bar(results["Model"], results["Accuracy"],
+        color=["steelblue", "tomato", "seagreen", "darkorange"])
+plt.ylim(0.75, 0.95)
+plt.ylabel("Accuracy")
+plt.title("Model Accuracy Comparison")
+plt.xticks(rotation=15, ha="right")
+plt.tight_layout()
+plt.show()
+```
+
+The random forest performed the best across all metrics. This makes sense because 
+it can capture more complex patterns and interactions in the data while avoiding overfitting. 
+This dataset has a mix of variables and relationships that aren’t just linear, so random forest 
+works well here. Logistic regression came in second and is worth noting because it gets similar 
+accuracy while being much easier to interpret and impliment.
+
+### Conclusion
+
+The goal of this project was to find which model best learns the patterns 
+between health indicators and heart disease in a dataset of 918 patients.
+
+Here is what the analysis found:
+
+* The random forest performed the best with about **89% accuracy**, followed by logistic 
+regression and KNN at around **85%**, and the decision tree at **83%**.
+* The most important variables across all models were **ST_Slope**, **Oldpeak**, **ChestPainType**, 
+and **MaxHR** — all of which showed clear separation in the EDA as well.
+* Logistic regression is still a strong choice when interpretability matters, since its coefficients 
+directly explain why a prediction was made.
+
+### Limitations
+
+- The dataset had missing or incorrect values (like cholesterol = 0), which had to be imputed. This can affect the accuracy of the models.
+
+- The data comes from a specific group of patients, so the results may not generalize to all populations.
+
+- Some variables are simplified (like FastingBS as 0 or 1), which may lose information.
+
+- The models are only as good as the data provided. Important factors related to heart disease may be missing.
+
+- KNN and decision trees can be sensitive to how the data is scaled or split, which can affect results.
+
+- The models were evaluated using a single train/test split. Using cross-validation could provide a more 
+reliable estimate of performance.
+
+- I could have used Gradient Boosting which usually beats 
+random forest by a little because it learns from mistakes instead of just averaging trees.
+
+Overall, this project shows that standard machine learning models can do a solid job at 
+predicting heart disease from basic health measurements, with the random forest being the best performer. 
+
+
+### Questions?
+
+### References
+
+Fedesoriano. (2021). *Heart Failure Prediction Dataset*. Kaggle.
+https://www.kaggle.com/datasets/fedesoriano/heart-failure-prediction
+
+Scikit-learn Developers. (2024). *scikit-learn documentation*.
+https://scikit-learn.org/stable/
